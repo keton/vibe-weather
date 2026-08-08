@@ -94,7 +94,7 @@ def render_model_panel(fc: ModelForecast, win_start: datetime, win_end: datetime
     out = Text()
     if fc.error:
         out.append(f" {spec.title} ", style="bold reverse")
-        out.append(f"  ⚠ fetch failed: {fc.error}\n", style="red")
+        out.append(f"  ⚠ fetch failed: {fc.error}", style="red")
         return out
 
     run = "—"
@@ -114,7 +114,7 @@ def render_model_panel(fc: ModelForecast, win_start: datetime, win_end: datetime
 
     cols = _window_columns(fc, HOURLY_SPAN_H)
     if not cols:
-        out.append("  no data in display span\n", style="dim")
+        out.append("  no data in display span", style="dim")
         return out
 
     hours = _row("hour", [_cell(str(p.t.astimezone(LOCAL).hour)) for p in cols])
@@ -179,6 +179,7 @@ def render_model_panel(fc: ModelForecast, win_start: datetime, win_end: datetime
                 line.stylize("on grey15", start, start + COL_W)
         out.append(line)
         out.append("\n")
+    out.rstrip()
     return out
 
 
@@ -212,6 +213,7 @@ def render_verdict_table(forecasts: list[ModelForecast], settings: Settings) -> 
         out.append(
             f"{_fmt(v.rain_sum_mm, 1):7}{prob:6}{_fmt(v.tmax_c):6}{wind:14}{_compass(v.wind_dir_deg):5}\n"
         )
+    out.rstrip()
     return out
 
 
@@ -223,5 +225,5 @@ def render_header(settings: Settings, fetched_at: datetime | None) -> Text:
     out.append(f"  window={settings.window_h}h")
     if fetched_at:
         out.append(f"  · fetched {fetched_at.astimezone(LOCAL):%H:%M:%S}", style="dim")
-    out.append("\n")
+    out.rstrip()
     return out

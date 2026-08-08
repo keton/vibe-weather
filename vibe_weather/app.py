@@ -114,11 +114,12 @@ class RadiusScreen(ModalScreen[int | None]):
 
 class WeatherApp(App):
     CSS = """
-    #main { overflow-x: auto; overflow-y: auto; }
-    #header, #status, #keys { width: 100%; height: auto; }
-    #verdict { width: 100%; height: auto; margin-top: 1; }
-    .panel { height: auto; margin-top: 1; }
-    #status { color: $text-muted; }
+    #main { overflow-x: auto; overflow-y: auto; height: 1fr; }
+    #header, #status { width: 100%; height: auto; }
+    #verdict { width: 100%; height: auto; }
+    .panel { height: auto; }
+    #status { color: $text-muted; height: auto; }
+    #keys { dock: bottom; width: 100%; height: 1; background: $boost; color: $text; }
     """
 
     BINDINGS = [
@@ -135,6 +136,10 @@ class WeatherApp(App):
         Binding("i", "open_link('icon_eu')", "ICON ↗"),
         Binding("left", "scroll_left", "◂", show=False),
         Binding("right", "scroll_right", "▸", show=False),
+        Binding("up", "scroll_up", show=False),
+        Binding("down", "scroll_down", show=False),
+        Binding("pageup", "scroll_page_up", show=False),
+        Binding("pagedown", "scroll_page_down", show=False),
         Binding("home", "scroll_home", show=False),
         Binding("end", "scroll_end", show=False),
     ]
@@ -154,11 +159,11 @@ class WeatherApp(App):
             yield Static(id="verdict")
             for spec in MODELS:
                 yield Static(id=f"panel-{spec.key}", classes="panel")
-            yield Static(
-                "\\[q]uit  \\[r]efresh  \\[l]ocation  \\[1]20 \\[2]50 \\[3]100 \\[4]custom km  \\[w]indow 12/24/48h  "
-                "\\[u/e/i] open UM/ECMWF/ICON source  \\[←/→] scroll hours",
-                id="keys",
-            )
+        yield Static(
+            "\\[q]uit \\[r]efresh \\[l]ocation \\[1]20 \\[2]50 \\[3]100 \\[4]custom km "
+            "\\[w]indow \\[u/e/i] source ↗ \\[←→↑↓] scroll",
+            id="keys",
+        )
 
     def on_mount(self) -> None:
         for spec in MODELS:
@@ -168,13 +173,16 @@ class WeatherApp(App):
 
     # ---------------------------------------------------------- actions
 
+    def _set_status(self, text: str) -> None:
+        status = self.query_one("#status", Static)
+        status.update(text)
+        status.styles.display = "block" if text else "none"
+
     def action_refresh(self) -> None:
         if self.loading:
             return
         self.loading = True
-        self.query_one("#status", Static).update(
-            f"fetching {len(MODELS)} models × 9 points (r={self.settings.radius_km}km)…"
-        )
+        self._set_status(f"fetching {len(MODELS)} models × 9 points (r={self.settings.radius_km}km)…")
         self.run_worker(self._load(), exclusive=True)
 
     def action_radius_preset(self, idx: int) -> None:
@@ -216,13 +224,25 @@ class WeatherApp(App):
             if not webbrowser.open(url):
                 raise RuntimeError("no browser")
         except Exception:
-            self.query_one("#status", Static).update(f"could not open browser — {url}")
+            self._set_status(f"could not open browser — {url}")
 
     def action_scroll_left(self) -> None:
         self.query_one("#main", VerticalScroll).scroll_left(animate=False)
 
     def action_scroll_right(self) -> None:
         self.query_one("#main", VerticalScroll).scroll_right(animate=False)
+
+    def action_scroll_up(self) -> None:
+        self.query_one("#main", VerticalScroll).scroll_up(animate=False)
+
+    def action_scroll_down(self) -> None:
+        self.query_one("#main", VerticalScroll).scroll_down(animate=False)
+
+    def action_scroll_page_up(self) -> None:
+        self.query_one("#main", VerticalScroll).scroll_page_up(animate=False)
+
+    def action_scroll_page_down(self) -> None:
+        self.query_one("#main", VerticalScroll).scroll_page_down(animate=False)
 
     def action_scroll_home(self) -> None:
         self.query_one("#main", VerticalScroll).scroll_home(animate=False)
@@ -246,7 +266,7 @@ class WeatherApp(App):
         except Exception as exc:  # total failure (network down etc.)
             status = f"fetch failed: {exc}"
         self.loading = False
-        self.query_one("#status", Static).update(status)
+        self._set_status(status)
         self._render_all()
 
     def _render_all(self) -> None:
