@@ -31,7 +31,11 @@ class LocationScreen(ModalScreen[tuple[float, float, str] | None]):
     #loc-results { width: 60; height: auto; max-height: 10; border: solid $primary; }
     """
 
-    BINDINGS = [Binding("escape", "cancel", show=False)]
+    BINDINGS = [
+        Binding("escape", "cancel", show=False),
+        Binding("up", "move_highlight(-1)", show=False),
+        Binding("down", "move_highlight(1)", show=False),
+    ]
 
     def __init__(self) -> None:
         super().__init__()
@@ -48,6 +52,16 @@ class LocationScreen(ModalScreen[tuple[float, float, str] | None]):
     def action_cancel(self) -> None:
         self.dismiss(None)
 
+    def action_move_highlight(self, delta: int) -> None:
+        """↑/↓ move the result highlight while the input keeps focus."""
+        if not self.results:
+            return
+        options = self.query_one("#loc-results", OptionList)
+        if options.highlighted is None:
+            options.highlighted = 0 if delta > 0 else len(self.results) - 1
+        else:
+            options.highlighted = max(0, min(len(self.results) - 1, options.highlighted + delta))
+
     def on_input_changed(self, event: Input.Changed) -> None:
         if self._debounce:
             self._debounce.stop()
@@ -63,6 +77,7 @@ class LocationScreen(ModalScreen[tuple[float, float, str] | None]):
         options = self.query_one("#loc-results", OptionList)
         options.clear_options()
         options.add_options([Option(label, id=str(i)) for i, (_, _, label) in enumerate(self.results)])
+        options.highlighted = 0 if self.results else None
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if self.results:
