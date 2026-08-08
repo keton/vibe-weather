@@ -50,7 +50,7 @@ MODELS: tuple[ModelSpec, ...] = (
         key="ecmwf",
         title="ECMWF IFS",
         source="openmeteo",
-        source_model="ecmwf_ifs025",
+        source_model="ecmwf_ifs",
         resolution="9km",
         link=_windy("ecmwf"),
     ),
@@ -67,7 +67,9 @@ MODELS: tuple[ModelSpec, ...] = (
 # UM meteogram JSON API (anonymous; used by https://www.meteo.pl/meteogramy).
 UM_API_BASE = "https://devmgramapi.meteo.pl"
 
-OPENMETEO_URL = "https://api.open-meteo.com/v1/forecast"
+# Open-Meteo Single Runs API: same parameters as the forecast API, but with an
+# explicit run= initialisation time — gives us the exact model run identity.
+OPENMETEO_URL = "https://single-runs-api.open-meteo.com/v1/forecast"
 OPENMETEO_HOURLY = (
     "temperature_2m,precipitation,precipitation_probability,"
     "wind_speed_10m,wind_direction_10m,wind_gusts_10m"

@@ -97,9 +97,7 @@ def render_model_panel(fc: ModelForecast, win_start: datetime, win_end: datetime
         out.append(f"  ⚠ fetch failed: {fc.error}", style="red")
         return out
 
-    run = "—"
-    if fc.run_utc:
-        run = fc.run_utc.strftime("%d/%HZ") + ("~" if fc.run_estimated else "")
+    run = fc.run_utc.strftime("%d/%m %H:%M") + "Z" if fc.run_utc else "—"
     header = Text()
     header.append(f" {spec.title} {spec.resolution} ", style="bold reverse")
     header.append(f"  run {run} · horizon {len(fc.center)}h · src ")
@@ -192,21 +190,21 @@ def render_verdict_table(forecasts: list[ModelForecast], settings: Settings) -> 
         f"  rain within {settings.radius_km}km, next {settings.window_h}h "
         f"({win_start.astimezone(LOCAL):%a %H:00} → {win_end.astimezone(LOCAL):%a %H:00})\n"
     )
-    header = f"{'':2}{'MODEL':18}{'RUN':9}{'RAIN?':7}{'Σmm':7}{'P%':6}{'Tmax':6}{'WIND(gust)':14}{'DIR':5}"
+    header = f"{'':2}{'MODEL':18}{'RUN':14}{'RAIN?':7}{'Σmm':7}{'P%':6}{'Tmax':6}{'WIND(gust)':14}{'DIR':5}"
     out.append(header + "\n", style="bold underline")
     for fc in forecasts:
         if not fc.ok:
-            line = f"{'':2}{fc.spec.title:18}{'—':9}{'ERROR':7}"
+            line = f"{'':2}{fc.spec.title:18}{'—':14}{'ERROR':7}"
             out.append(line + "\n", style="red")
             continue
         v: Verdict = verdict(fc, win_start, win_end)
-        run = fc.run_utc.strftime("%d/%HZ") + ("~" if fc.run_estimated else "") if fc.run_utc else "—"
+        run = fc.run_utc.strftime("%d/%m %H:%M") + "Z" if fc.run_utc else "—"
         rain_s = "YES" if v.rain else "no"
         rain_style = "bold red" if v.rain else "green"
         prob = _fmt(v.rain_prob_max) if v.rain_prob_max is not None else "—"
         wind = f"{_fmt(v.wind_max_kmh)} ({_fmt(v.gust_max_kmh)})"
         row = (
-            f"{'':2}{fc.spec.title:18}{run:9}"
+            f"{'':2}{fc.spec.title:18}{run:14}"
         )
         out.append(row)
         out.append(f"{rain_s:7}", style=rain_style)

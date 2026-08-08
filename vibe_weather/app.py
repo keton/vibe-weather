@@ -279,3 +279,7 @@ class WeatherApp(App):
             text = render_model_panel(fc, win_start, win_end, self.settings)
             self.panel_texts[fc.spec.key] = text
             self.query_one(f"#panel-{fc.spec.key}", Static).update(text)
+        self.query_one("#keys", Static).update(
+            f"\\[q]uit \\[r]efresh \\[l]ocation \\[1/2/3/4] radius={self.settings.radius_km}km "
+            f"\\[w]indow={self.settings.window_h}h \\[u/e/i] source ↗ \\[←→↑↓] scroll"
+        )

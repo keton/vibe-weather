@@ -20,28 +20,112 @@ from .model import HourPoint, ModelForecast
 
 log = logging.getLogger(__name__)
 
-# Scheduled analysis cycles (UTC hour) and rough availability lag for Open-Meteo models.
-# Open-Meteo exposes no run timestamp in the forecast response, so we estimate.
-_RUN_SCHEDULES: dict[str, tuple[tuple[int, ...], int]] = {
-    "ecmwf_ifs025": ((0, 6, 12, 18), 6),  # IFS open data, ingested ~6h after cycle
-    "icon_eu": ((0, 6, 12, 18), 3),       # ICON-EU, ingested ~3h after cycle
+# Both ECMWF IFS and ICON-EU initialise at 00/06/12/18 UTC.
+_OM_CYCLE_H = (0, 6, 12, 18)
+
+# Variables a model does not carry in the Single Runs archive.
+# precipitation_probability is ensemble-derived and not archived per run:
+# ECMWF 400s the whole call, ICON-EU returns all-null. UM keeps its own
+# pcpttlprob_point, so probability display is UM-only.
+_OM_UNSUPPORTED: dict[str, frozenset[str]] = {
+    "ecmwf_ifs": frozenset({"precipitation_probability"}),
+    "icon_eu": frozenset({"precipitation_probability"}),
 }
 
 
-def _estimated_run(model: str, now: datetime) -> datetime | None:
-    sched = _RUN_SCHEDULES.get(model)
-    if not sched:
-        return None
-    cycles, lag_h = sched
-    best: datetime | None = None
-    for h in cycles:
-        run = now.replace(hour=h, minute=0, second=0, microsecond=0)
-        if run + timedelta(hours=lag_h) <= now:
-            if best is None or run > best:
-                best = run
-    if best is None:  # early morning: take yesterday's last cycle
-        best = (now - timedelta(days=1)).replace(hour=cycles[-1], minute=0, second=0, microsecond=0)
-    return best
+async def _om_latest_run(client: httpx.AsyncClient, model: str, now: datetime) -> datetime:
+    """Probe 6-hourly cycles backwards until one returns data — the exact latest run."""
+    latest = now.replace(minute=0, second=0, microsecond=0)
+    latest = latest.replace(hour=(latest.hour // 6) * 6)
+    for back in range(0, 8):  # walk back up to 2 days
+        run = latest - timedelta(hours=6 * back)
+        r = await client.get(
+            OPENMETEO_URL,
+            params={
+                "latitude": 52.0,
+                "longitude": 21.0,
+                "hourly": "temperature_2m",
+                "models": model,
+                "run": run.strftime("%Y-%m-%dT%H:%M"),
+                "forecast_days": 1,
+            },
+        )
+        if r.status_code == 200 and "hourly" in r.json():
+            return run
+    raise RuntimeError(f"no available run found for {model}")
+
+
+async def fetch_openmeteo(
+    client: httpx.AsyncClient, spec: ModelSpec, points: list[tuple[float, float]]
+) -> ModelForecast:
+    now = datetime.now(UTC)
+    run = await _om_latest_run(client, spec.source_model, now)
+    hourly = ",".join(
+        v for v in OPENMETEO_HOURLY.split(",") if v not in _OM_UNSUPPORTED.get(spec.source_model, ())
+    )
+    params = {
+        "latitude": ",".join(f"{la:.4f}" for la, _ in points),
+        "longitude": ",".join(f"{lo:.4f}" for _, lo in points),
+        "hourly": hourly,
+        "models": spec.source_model,
+        "run": run.strftime("%Y-%m-%dT%H:%M"),
+        "wind_speed_unit": "kmh",
+        "timezone": "UTC",
+        "forecast_days": 4,
+    }
+    r = await client.get(OPENMETEO_URL, params=params)
+    r.raise_for_status()
+    payload = r.json()
+    locations = payload if isinstance(payload, list) else [payload]
+
+    per_point: list[list[HourPoint]] = []
+    for loc in locations:
+        h = loc["hourly"]
+        times = h["time"]
+
+        def col(name: str) -> list:
+            return h.get(name, [None] * len(times))
+
+        temp, precip = col("temperature_2m"), col("precipitation")
+        prob, wind, wdir, gust = (
+            col("precipitation_probability"),
+            col("wind_speed_10m"),
+            col("wind_direction_10m"),
+            col("wind_gusts_10m"),
+        )
+        per_point.append(
+            [
+                HourPoint(
+                    t=datetime.fromisoformat(times[i]).replace(tzinfo=UTC),
+                    temp_c=temp[i],
+                    precip_mm=precip[i],
+                    precip_prob=prob[i],
+                    wind_kmh=wind[i],
+                    wind_dir_deg=wdir[i],
+                    gust_kmh=gust[i],
+                )
+                for i in range(len(times))
+            ]
+        )
+    return ModelForecast(
+        spec=spec,
+        run_utc=run,
+        run_estimated=False,
+        fetched_at=now,
+        center=per_point[0],
+        ring=per_point[1:],
+    )
+
+
+async def _with_retry(coro_factory, attempts: int = 2, backoff_s: float = 1.0):
+    """Retry transient HTTP failures (the UM dev API occasionally stalls)."""
+    for attempt in range(attempts):
+        try:
+            return await coro_factory()
+        except (httpx.HTTPError, httpx.TimeoutException):
+            if attempt == attempts - 1:
+                raise
+            await asyncio.sleep(backoff_s * (attempt + 1))
 
 
 # ---------------------------------------------------------------- UM (ICM)
@@ -94,8 +178,10 @@ async def _um_point(client: httpx.AsyncClient, model: str, run_epoch: int, lat: 
 
 
 async def fetch_um(client: httpx.AsyncClient, spec: ModelSpec, points: list[tuple[float, float]]) -> ModelForecast:
-    run_epoch = await _um_latest_run(client, spec.source_model)
-    series = await asyncio.gather(*(_um_point(client, spec.source_model, run_epoch, la, lo) for la, lo in points))
+    run_epoch = await _with_retry(lambda: _um_latest_run(client, spec.source_model))
+    series = await asyncio.gather(
+        *(_with_retry(lambda la=la, lo=lo: _um_point(client, spec.source_model, run_epoch, la, lo)) for la, lo in points)
+    )
     return ModelForecast(
         spec=spec,
         run_utc=datetime.fromtimestamp(run_epoch, UTC),
@@ -105,71 +191,6 @@ async def fetch_um(client: httpx.AsyncClient, spec: ModelSpec, points: list[tupl
         ring=list(series[1:]),
     )
 
-
-# ------------------------------------------------------------ Open-Meteo
-
-
-async def fetch_openmeteo(
-    client: httpx.AsyncClient, specs: list[ModelSpec], points: list[tuple[float, float]]
-) -> list[ModelForecast]:
-    params = {
-        "latitude": ",".join(f"{la:.4f}" for la, _ in points),
-        "longitude": ",".join(f"{lo:.4f}" for _, lo in points),
-        "hourly": OPENMETEO_HOURLY,
-        "models": ",".join(s.source_model for s in specs),
-        "wind_speed_unit": "kmh",
-        "timezone": "UTC",
-        "forecast_days": 4,
-    }
-    r = await client.get(OPENMETEO_URL, params=params)
-    r.raise_for_status()
-    payload = r.json()
-    locations = payload if isinstance(payload, list) else [payload]
-    now = datetime.now(UTC)
-
-    out: list[ModelForecast] = []
-    for spec in specs:
-        suffix = f"_{spec.source_model}"
-        per_point: list[list[HourPoint]] = []
-        for loc in locations:
-            h = loc["hourly"]
-            times = h["time"]
-
-            def col(name: str) -> list:
-                return h.get(name + suffix, [None] * len(times))
-
-            temp, precip = col("temperature_2m"), col("precipitation")
-            prob, wind, wdir, gust = (
-                col("precipitation_probability"),
-                col("wind_speed_10m"),
-                col("wind_direction_10m"),
-                col("wind_gusts_10m"),
-            )
-            per_point.append(
-                [
-                    HourPoint(
-                        t=datetime.fromisoformat(times[i]).replace(tzinfo=UTC),
-                        temp_c=temp[i],
-                        precip_mm=precip[i],
-                        precip_prob=prob[i],
-                        wind_kmh=wind[i],
-                        wind_dir_deg=wdir[i],
-                        gust_kmh=gust[i],
-                    )
-                    for i in range(len(times))
-                ]
-            )
-        out.append(
-            ModelForecast(
-                spec=spec,
-                run_utc=_estimated_run(spec.source_model, now),
-                run_estimated=True,
-                fetched_at=now,
-                center=per_point[0],
-                ring=per_point[1:],
-            )
-        )
-    return out
 
 
 # ------------------------------------------------------------ orchestration
@@ -202,16 +223,18 @@ async def fetch_all(points: list[tuple[float, float]]) -> list[ModelForecast]:
             return res if isinstance(res, list) else [res]
         except Exception as exc:
             log.warning("fetch failed for %s: %s", [s.key for s in specs], exc)
-            return [ModelForecast(s, None, False, datetime.now(UTC), error=str(exc)) for s in specs]
+            msg = str(exc) or type(exc).__name__  # httpx timeout str() is empty
+            return [ModelForecast(s, None, False, datetime.now(UTC), error=msg) for s in specs]
 
     async with httpx.AsyncClient(
         timeout=HTTP_TIMEOUT_S, headers={"User-Agent": "vibe-weather/0.1 (personal tool)"}
     ) as client:
-        um_specs = [s for s in MODELS if s.source == "um"]
-        om_specs = [s for s in MODELS if s.source == "openmeteo"]
-        tasks = [guard(fetch_um(client, s, points), [s]) for s in um_specs]
-        if om_specs:
-            tasks.append(guard(fetch_openmeteo(client, om_specs, points), om_specs))
+        tasks = []
+        for s in MODELS:
+            if s.source == "um":
+                tasks.append(guard(fetch_um(client, s, points), [s]))
+            elif s.source == "openmeteo":
+                tasks.append(guard(fetch_openmeteo(client, s, points), [s]))
         for chunk in await asyncio.gather(*tasks):
             results.extend(chunk)
     # restore registry order
