@@ -174,6 +174,24 @@ async def fetch_openmeteo(
 
 # ------------------------------------------------------------ orchestration
 
+GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+
+
+async def geocode(query: str, count: int = 6) -> list[tuple[float, float, str]]:
+    """Place name → [(lat, lon, display name)] via Open-Meteo geocoding (no key)."""
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S) as client:
+        r = await client.get(
+            GEOCODING_URL,
+            params={"name": query, "count": count, "language": "pl", "format": "json"},
+        )
+        r.raise_for_status()
+        out = []
+        for x in r.json().get("results", []):
+            parts = [x["name"], x.get("admin1"), x.get("country")]
+            label = ", ".join(p for p in parts if p)
+            out.append((float(x["latitude"]), float(x["longitude"]), label))
+        return out
+
 
 async def fetch_all(points: list[tuple[float, float]]) -> list[ModelForecast]:
     """Fetch every configured model; per-model failures degrade to an error block."""

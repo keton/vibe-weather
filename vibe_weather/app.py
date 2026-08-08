@@ -9,16 +9,69 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Input, Static
+from textual.widgets import Input, OptionList, Static
+from textual.widgets.option_list import Option
 
 from .aggregate import window_bounds
 from .config import MODELS, RADIUS_PRESETS_KM, WINDOW_CHOICES_H, Settings
 from .geo import sample_points
 from .model import ModelForecast
 from .render import COL_W, LABEL_W, render_header, render_model_panel, render_verdict_table
-from .sources import fetch_all
+from .sources import fetch_all, geocode
 
 _CONTENT_W = LABEL_W + 48 * COL_W + 2  # panel text width in cells
+
+
+class LocationScreen(ModalScreen[tuple[float, float, str] | None]):
+    """Place-name search → pick a result → new forecast center point."""
+
+    CSS = """
+    LocationScreen { align: center middle; }
+    #loc-input { width: 60; }
+    #loc-results { width: 60; height: auto; max-height: 10; border: solid $primary; }
+    """
+
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.results: list[tuple[float, float, str]] = []
+        self._debounce = None
+
+    def compose(self) -> ComposeResult:
+        yield Input(placeholder="place name, e.g. Otwock, Truskaw…", id="loc-input")
+        yield OptionList(id="loc-results")
+
+    def on_mount(self) -> None:
+        self.query_one("#loc-input", Input).focus()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if self._debounce:
+            self._debounce.stop()
+        query = event.value.strip()
+        if len(query) >= 2:
+            self._debounce = self.set_timer(0.35, lambda: self.run_worker(self._search(query), exclusive=True))
+
+    async def _search(self, query: str) -> None:
+        try:
+            self.results = await geocode(query)
+        except Exception:
+            self.results = []
+        options = self.query_one("#loc-results", OptionList)
+        options.clear_options()
+        options.add_options([Option(label, id=str(i)) for i, (_, _, label) in enumerate(self.results)])
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if self.results:
+            idx = self.query_one("#loc-results", OptionList).highlighted or 0
+            self.dismiss(self.results[min(idx, len(self.results) - 1)])
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option.id is not None:
+            self.dismiss(self.results[int(event.option.id)])
 
 
 class RadiusScreen(ModalScreen[int | None]):
@@ -61,6 +114,7 @@ class WeatherApp(App):
         Binding("3", "radius_preset(2)", "r=100"),
         Binding("4", "radius_custom", "r=custom"),
         Binding("w", "cycle_window", "window"),
+        Binding("l", "location", "location"),
         Binding("u", "open_link('um')", "UM ↗"),
         Binding("e", "open_link('ecmwf')", "ECMWF ↗"),
         Binding("i", "open_link('icon_eu')", "ICON ↗"),
@@ -74,6 +128,7 @@ class WeatherApp(App):
         super().__init__()
         self.settings = settings
         self.forecasts: list[ModelForecast] = []
+        self.panel_texts: dict[str, object] = {}
         self.fetched_at: datetime | None = None
         self.loading = False
 
@@ -85,7 +140,7 @@ class WeatherApp(App):
             for spec in MODELS:
                 yield Static(id=f"panel-{spec.key}", classes="panel")
             yield Static(
-                "\\[q]uit  \\[r]efresh  \\[1]20 \\[2]50 \\[3]100 \\[4]custom km  \\[w]indow 12/24/48h  "
+                "\\[q]uit  \\[r]efresh  \\[l]ocation  \\[1]20 \\[2]50 \\[3]100 \\[4]custom km  \\[w]indow 12/24/48h  "
                 "\\[u/e/i] open UM/ECMWF/ICON source  \\[←/→] scroll hours",
                 id="keys",
             )
@@ -126,6 +181,16 @@ class WeatherApp(App):
         idx = choices.index(self.settings.window_h) if self.settings.window_h in choices else 0
         self.settings.window_h = choices[(idx + 1) % len(choices)]
         self._render_all()  # data unchanged — re-render only
+
+    def action_location(self) -> None:
+        def done(res: tuple[float, float, str] | None) -> None:
+            if res:
+                lat, lon, name = res
+                self.settings.lat, self.settings.lon = lat, lon
+                self.settings.name = name.split(",")[0]  # short form for the header
+                self.action_refresh()
+
+        self.push_screen(LocationScreen(), done)
 
     def action_open_link(self, key: str) -> None:
         spec = next((s for s in MODELS if s.key == key), None)
@@ -176,6 +241,6 @@ class WeatherApp(App):
         self.query_one("#header", Static).update(render_header(self.settings, self.fetched_at))
         self.query_one("#verdict", Static).update(render_verdict_table(self.forecasts, self.settings))
         for fc in self.forecasts:
-            self.query_one(f"#panel-{fc.spec.key}", Static).update(
-                render_model_panel(fc, win_start, win_end, self.settings)
-            )
+            text = render_model_panel(fc, win_start, win_end, self.settings)
+            self.panel_texts[fc.spec.key] = text
+            self.query_one(f"#panel-{fc.spec.key}", Static).update(text)
