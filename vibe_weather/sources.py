@@ -62,8 +62,8 @@ async def _um_point(client: httpx.AsyncClient, model: str, run_epoch: int, lat: 
     r.raise_for_status()
     data = r.json()["data"]
     temp = data["airtmp_point"]
-    t0 = temp["first_timestamp"]
-    step = temp["interval"]
+    t0 = int(temp["first_timestamp"])  # API sometimes returns these as strings
+    step = int(temp["interval"])
     n = len(temp["data"])
 
     def col(field: str, scale: float = 1.0) -> list[float | None]:
