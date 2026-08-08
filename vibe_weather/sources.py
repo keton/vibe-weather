@@ -285,17 +285,44 @@ NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 _UA = {"User-Agent": "vibe-weather/0.1 (personal TUI tool)"}
 
 
+def _nominatim_label(x: dict) -> str:
+    """Human label from structured address: 'Światowida, Białołęka, Warszawa, Polska'.
+
+    display_name compaction (first parts + country) drops the city for street
+    results, so build from address fields instead, deduped in order.
+    """
+    addr = x.get("address") or {}
+    parts = [p.strip() for p in x["display_name"].split(",")]
+    main = addr.get("road") or addr.get("pedestrian") or addr.get("hamlet") or parts[0]
+    district = (
+        addr.get("city_district")
+        or addr.get("suburb")
+        or addr.get("quarter")
+        or addr.get("neighbourhood")
+        or addr.get("borough")
+    )
+    place = (
+        addr.get("city")
+        or addr.get("town")
+        or addr.get("village")
+        or addr.get("municipality")
+        or addr.get("county")
+    )
+    country = addr.get("country") or (parts[-1] if parts else "")
+    seq: list[str] = []
+    for p in (main, district, place, country):
+        if p and p not in seq:
+            seq.append(p)
+    return ", ".join(seq)
+
+
 async def _geocode_nominatim(client: httpx.AsyncClient, query: str, count: int) -> list[tuple[float, float, str]]:
     """OSM Nominatim: cities AND districts/suburbs/addresses (GeoNames lacks those)."""
-    r = await client.get(NOMINATIM_URL, params={"q": query, "format": "json", "limit": count})
+    r = await client.get(
+        NOMINATIM_URL, params={"q": query, "format": "json", "limit": count, "addressdetails": 1}
+    )
     r.raise_for_status()
-    out = []
-    for x in r.json():
-        parts = [p.strip() for p in x["display_name"].split(",")]
-        # compact label: "Białołęka, Warszawa, Polska" from the full address form
-        label = ", ".join(parts[:2] + [parts[-1]]) if len(parts) > 2 else ", ".join(parts)
-        out.append((float(x["lat"]), float(x["lon"]), label))
-    return out
+    return [(float(x["lat"]), float(x["lon"]), _nominatim_label(x)) for x in r.json()]
 
 
 async def _geocode_openmeteo(client: httpx.AsyncClient, query: str, count: int) -> list[tuple[float, float, str]]:
