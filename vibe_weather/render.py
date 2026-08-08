@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
+from rich.style import Style
 from rich.text import Text
 
 from .aggregate import Verdict, verdict, window_bounds
@@ -91,7 +92,6 @@ def _window_columns(fc: ModelForecast, span_h: int) -> list[HourPoint]:
 def render_model_panel(fc: ModelForecast, win_start: datetime, win_end: datetime, settings: Settings) -> Text:
     spec = fc.spec
     out = Text()
-    link = spec.link.format(lat=settings.lat, lon=settings.lon)
     if fc.error:
         out.append(f" {spec.title} ", style="bold reverse")
         out.append(f"  ⚠ fetch failed: {fc.error}\n", style="red")
@@ -103,7 +103,12 @@ def render_model_panel(fc: ModelForecast, win_start: datetime, win_end: datetime
     header = Text()
     header.append(f" {spec.title} {spec.resolution} ", style="bold reverse")
     header.append(f"  run {run} · horizon {len(fc.center)}h · src ")
-    header.append("open ↗", style=f"link {link} underline")
+    # Textual does not emit OSC-8 for Rich "link" styles; use its @click action
+    # so plain mouse click works in any terminal (calls app.action_open_link).
+    header.append(
+        "open ↗",
+        style=Style(color="cyan", underline=True, meta={"@click": f"app.open_link('{spec.key}')"}),
+    )
     out.append(header)
     out.append("\n")
 
