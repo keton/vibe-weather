@@ -31,6 +31,7 @@ class ModelSpec:
     source_model: str   # model id passed to the source API
     resolution: str     # display string e.g. "4km"
     link: str           # browser deep link ({lat}/{lon} substituted)
+    publish_lag_h: float  # fallback estimate: hours from ref until the run is served
 
 
 def _windy(model: str) -> str:
@@ -45,6 +46,7 @@ MODELS: tuple[ModelSpec, ...] = (
         source_model="um4_60",
         resolution="4km",
         link="https://maps.meteo.pl/?zoom=9&lat={lat}&lng={lon}&model=0",
+        publish_lag_h=3,  # no public timestamp source; UM 00Z meteograms appear ~02:30-03:00 UTC
     ),
     ModelSpec(
         key="ecmwf",
@@ -53,6 +55,7 @@ MODELS: tuple[ModelSpec, ...] = (
         source_model="ecmwf_ifs",
         resolution="9km",
         link=_windy("ecmwf"),
+        publish_lag_h=6,  # fallback; exact time comes from data.ecmwf.int Last-Modified
     ),
     ModelSpec(
         key="icon_eu",
@@ -61,6 +64,7 @@ MODELS: tuple[ModelSpec, ...] = (
         source_model="icon_eu",
         resolution="6.5km",
         link=_windy("iconEu"),
+        publish_lag_h=4,  # fallback; exact time comes from opendata.dwd.de listing
     ),
 )
 
@@ -76,6 +80,10 @@ OPENMETEO_HOURLY = (
 )
 
 HTTP_TIMEOUT_S = 30.0
+
+# Persistent micro-cache for the (slow, flaky) UM available-runs endpoint.
+CACHE_FILE = ".cache/state.json"
+UM_RUNS_TTL_S = 900  # revalidate at most every 15 min; runs change only 4x/day
 
 
 @dataclass

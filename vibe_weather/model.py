@@ -26,9 +26,11 @@ class ModelForecast:
     """Per-model result: center series + ring series (ring used for rain verdict)."""
 
     spec: ModelSpec
-    run_utc: datetime | None  # exact (UM) or schedule estimate (Open-Meteo, run_estimated=True)
+    run_utc: datetime | None  # model reference (initialisation) time
     run_estimated: bool
     fetched_at: datetime
+    updated_utc: datetime | None = None  # when the run's data was actually published
+    updated_estimated: bool = True       # False = exact timestamp from the origin server
     center: list[HourPoint] = field(default_factory=list)
     ring: list[list[HourPoint]] = field(default_factory=list)
     error: str | None = None

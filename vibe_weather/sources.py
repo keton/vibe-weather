@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from pathlib import Path
 
 import httpx
 
 from .config import (
+    CACHE_FILE,
     HTTP_TIMEOUT_S,
     MODELS,
     OPENMETEO_HOURLY,
     OPENMETEO_URL,
     UM_API_BASE,
+    UM_RUNS_TTL_S,
     ModelSpec,
 )
 from .model import HourPoint, ModelForecast
@@ -31,6 +37,46 @@ _OM_UNSUPPORTED: dict[str, frozenset[str]] = {
     "ecmwf_ifs": frozenset({"precipitation_probability"}),
     "icon_eu": frozenset({"precipitation_probability"}),
 }
+
+_DWD_ICON_EU_LISTING = "https://opendata.dwd.de/weather/nwp/icon-eu/grib/{cycle:02d}/t_2m/"
+_DWD_LINE_RE = re.compile(
+    r"single-level_(\d{10})_\d+_T_2M[^<]*</a>\s*(\d{2}-[A-Za-z]{3}-\d{4} \d{2}:\d{2})"
+)
+# last timestep of the IFS HRES open-data product; its Last-Modified ≈ run fully published
+_ECMWF_LAST_STEP = "https://data.ecmwf.int/forecasts/{d:%Y%m%d}/{h}z/ifs/0p25/oper/{d:%Y%m%d}000000-360h-oper-tf.bufr"
+
+
+async def _icon_eu_published(client: httpx.AsyncClient, run: datetime) -> datetime:
+    """Exact publish time from DWD's open-data server listing (newest file of the run)."""
+    r = await client.get(_DWD_ICON_EU_LISTING.format(cycle=run.hour))
+    r.raise_for_status()
+    stamps = [
+        datetime.strptime(ts, "%d-%b-%Y %H:%M").replace(tzinfo=UTC)
+        for run_id, ts in _DWD_LINE_RE.findall(r.text)
+        if run_id == run.strftime("%Y%m%d%H")
+    ]
+    if not stamps:
+        raise RuntimeError("run not found in DWD listing")
+    return max(stamps)
+
+
+async def _ecmwf_published(client: httpx.AsyncClient, run: datetime) -> datetime:
+    """Exact publish time: Last-Modified of the final-step file on ECMWF open data."""
+    r = await client.head(_ECMWF_LAST_STEP.format(d=run, h=f"{run.hour:02d}"))
+    r.raise_for_status()
+    return parsedate_to_datetime(r.headers["last-modified"])
+
+
+async def _om_published(client: httpx.AsyncClient, model: str, run: datetime) -> datetime | None:
+    """Best-effort exact publish time; None → caller falls back to a lag estimate."""
+    try:
+        if model == "icon_eu":
+            return await _icon_eu_published(client, run)
+        if model == "ecmwf_ifs":
+            return await _ecmwf_published(client, run)
+    except Exception as exc:
+        log.warning("publish-time probe failed for %s: %s", model, exc)
+    return None
 
 
 async def _om_latest_run(client: httpx.AsyncClient, model: str, now: datetime) -> datetime:
@@ -60,6 +106,7 @@ async def fetch_openmeteo(
 ) -> ModelForecast:
     now = datetime.now(UTC)
     run = await _om_latest_run(client, spec.source_model, now)
+    published = await _om_published(client, spec.source_model, run)
     hourly = ",".join(
         v for v in OPENMETEO_HOURLY.split(",") if v not in _OM_UNSUPPORTED.get(spec.source_model, ())
     )
@@ -112,6 +159,8 @@ async def fetch_openmeteo(
         run_utc=run,
         run_estimated=False,
         fetched_at=now,
+        updated_utc=published or run + timedelta(hours=spec.publish_lag_h),
+        updated_estimated=published is None,
         center=per_point[0],
         ring=per_point[1:],
     )
@@ -131,11 +180,43 @@ async def _with_retry(coro_factory, attempts: int = 2, backoff_s: float = 1.0):
 # ---------------------------------------------------------------- UM (ICM)
 
 
+def _load_cache() -> dict:
+    try:
+        return json.loads(Path(CACHE_FILE).read_text())
+    except Exception:
+        return {}
+
+
+def _save_cache(cache: dict) -> None:
+    try:
+        Path(CACHE_FILE).parent.mkdir(exist_ok=True)
+        Path(CACHE_FILE).write_text(json.dumps(cache))
+    except Exception:
+        log.warning("cache write failed", exc_info=True)
+
+
 async def _um_latest_run(client: httpx.AsyncClient, model: str) -> int:
-    r = await client.get(f"{UM_API_BASE}/meteorograms/available")
-    r.raise_for_status()
-    runs = r.json()[model]
-    return max(runs)
+    """Latest UM run epoch. The /available endpoint is intermittently slow
+    (observed 10-30s), so results are cached on disk and stale cache is
+    preferred over a hang."""
+    cache = _load_cache()
+    entry = cache.get(f"um_runs_{model}", {})
+    runs = entry.get("runs", [])
+    age = datetime.now(UTC).timestamp() - entry.get("fetched", 0)
+    if runs and age < UM_RUNS_TTL_S:
+        return max(runs)
+    try:
+        r = await client.get(f"{UM_API_BASE}/meteorograms/available", timeout=45.0)
+        r.raise_for_status()
+        runs = r.json()[model]
+        cache[f"um_runs_{model}"] = {"runs": runs, "fetched": datetime.now(UTC).timestamp()}
+        _save_cache(cache)
+        return max(runs)
+    except Exception:
+        if runs:  # stale beats nothing
+            log.warning("UM run list refresh failed; using cache (%ds old)", int(age))
+            return max(runs)
+        raise
 
 
 async def _um_point(client: httpx.AsyncClient, model: str, run_epoch: int, lat: float, lon: float) -> list[HourPoint]:
@@ -187,6 +268,9 @@ async def fetch_um(client: httpx.AsyncClient, spec: ModelSpec, points: list[tupl
         run_utc=datetime.fromtimestamp(run_epoch, UTC),
         run_estimated=False,
         fetched_at=datetime.now(UTC),
+        # ICM exposes no publish timestamp; ref + typical lag, marked estimated
+        updated_utc=datetime.fromtimestamp(run_epoch, UTC) + timedelta(hours=spec.publish_lag_h),
+        updated_estimated=True,
         center=series[0],
         ring=list(series[1:]),
     )
@@ -222,8 +306,8 @@ async def fetch_all(points: list[tuple[float, float]]) -> list[ModelForecast]:
             res = await coro
             return res if isinstance(res, list) else [res]
         except Exception as exc:
-            log.warning("fetch failed for %s: %s", [s.key for s in specs], exc)
             msg = str(exc) or type(exc).__name__  # httpx timeout str() is empty
+            log.warning("fetch failed for %s: %s", [s.key for s in specs], msg)
             return [ModelForecast(s, None, False, datetime.now(UTC), error=msg) for s in specs]
 
     async with httpx.AsyncClient(
