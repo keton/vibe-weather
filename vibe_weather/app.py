@@ -22,6 +22,48 @@ from .sources import fetch_all, geocode
 _CONTENT_W = LABEL_W + 48 * COL_W + 2  # panel text width in cells
 
 
+HELP_TEXT = """\
+ [bold]vibe-weather — keys[/]
+
+   [bold cyan]q[/]        quit
+   [bold cyan]r[/]        cycle rain-search radius: 20 → 50 → 100 km
+   [bold cyan]1/2/3[/]    set radius directly (20/50/100 km)
+   [bold cyan]4[/]        custom radius (km)
+   [bold cyan]R[/]        refresh all models now
+   [bold cyan]l[/]        location search (place name, ↑↓ pick, Enter)
+   [bold cyan]w[/]        verdict window: 12 → 24 → 48 h
+   [bold cyan]u / e / i[/]  open source in browser: UM / ECMWF / ICON-EU
+   [bold cyan]h[/]        this help (any key closes)
+   [bold cyan]← →[/]      scroll hours · [bold cyan]↑ ↓[/] PgUp PgDn scroll models
+   [bold cyan]Esc[/]      close dialogs
+
+ [bold]mouse[/]  wheel scrolls · clicking [underline]open ↗[/] in a model header
+           opens its source forecast in the browser
+
+ [bold]reading the table[/]
+   RAIN?   ≥0.1 mm in any hour at the centre or 8 ring points
+   Σmm     wettest point's window total · P%: max probability (UM only)
+   WIND    max sustained (max gust) km/h · DIR: at the gust-peak hour
+   UPDATED when the run's data was published (~ = estimate, UM only)
+"""
+
+
+class HelpScreen(ModalScreen[None]):
+    """Keybinding cheat-sheet overlay; any key dismisses it."""
+
+    CSS = """
+    HelpScreen { align: center middle; }
+    #help-box { width: 74; height: auto; border: solid $primary; background: $surface; padding: 1 2; }
+    """
+
+    def compose(self) -> ComposeResult:
+        yield Static(HELP_TEXT, id="help-box")
+
+    def on_key(self, event) -> None:
+        event.stop()
+        self.dismiss(None)
+
+
 class LocationScreen(ModalScreen[tuple[float, float, str] | None]):
     """Place-name search → pick a result → new forecast center point."""
 
@@ -126,6 +168,8 @@ class WeatherApp(App):
         Binding("q", "quit", "quit"),
         Binding("r", "cycle_radius", "radius"),
         Binding("R", "refresh", "refresh"),
+        Binding("h", "help", "help"),
+        Binding("question_mark", "help", show=False),
         Binding("1", "radius_preset(0)", "r=20"),
         Binding("2", "radius_preset(1)", "r=50"),
         Binding("3", "radius_preset(2)", "r=100"),
@@ -162,7 +206,7 @@ class WeatherApp(App):
                 yield Static(id=f"panel-{spec.key}", classes="panel")
         yield Static(
             "\\[q]uit \\[r]adius \\[R]efresh \\[l]ocation \\[w]indow "
-            "\\[u/e/i] source ↗ \\[←→↑↓] scroll",
+            "\\[u/e/i] source ↗ \\[←→↑↓] scroll \\[h]elp",
             id="keys",
         )
 
@@ -185,6 +229,9 @@ class WeatherApp(App):
         self.loading = True
         self._set_status(f"fetching {len(MODELS)} models × 9 points (r={self.settings.radius_km}km)…")
         self.run_worker(self._load(), exclusive=True)
+
+    def action_help(self) -> None:
+        self.push_screen(HelpScreen())
 
     def action_cycle_radius(self) -> None:
         presets = RADIUS_PRESETS_KM
@@ -292,5 +339,5 @@ class WeatherApp(App):
             self.query_one(f"#panel-{fc.spec.key}", Static).update(text)
         self.query_one("#keys", Static).update(
             f"\\[q]uit \\[r]adius={self.settings.radius_km}km \\[R]efresh \\[l]ocation "
-            f"\\[w]indow={self.settings.window_h}h \\[u/e/i] source ↗ \\[←→↑↓] scroll"
+            f"\\[w]indow={self.settings.window_h}h \\[u/e/i] source ↗ \\[←→↑↓] scroll \\[h]elp"
         )
