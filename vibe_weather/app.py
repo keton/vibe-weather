@@ -124,7 +124,8 @@ class WeatherApp(App):
 
     BINDINGS = [
         Binding("q", "quit", "quit"),
-        Binding("r", "refresh", "refresh"),
+        Binding("r", "cycle_radius", "radius"),
+        Binding("R", "refresh", "refresh"),
         Binding("1", "radius_preset(0)", "r=20"),
         Binding("2", "radius_preset(1)", "r=50"),
         Binding("3", "radius_preset(2)", "r=100"),
@@ -160,8 +161,8 @@ class WeatherApp(App):
             for spec in MODELS:
                 yield Static(id=f"panel-{spec.key}", classes="panel")
         yield Static(
-            "\\[q]uit \\[r]efresh \\[l]ocation \\[1]20 \\[2]50 \\[3]100 \\[4]custom km "
-            "\\[w]indow \\[u/e/i] source ↗ \\[←→↑↓] scroll",
+            "\\[q]uit \\[r]adius \\[R]efresh \\[l]ocation \\[w]indow "
+            "\\[u/e/i] source ↗ \\[←→↑↓] scroll",
             id="keys",
         )
 
@@ -184,6 +185,16 @@ class WeatherApp(App):
         self.loading = True
         self._set_status(f"fetching {len(MODELS)} models × 9 points (r={self.settings.radius_km}km)…")
         self.run_worker(self._load(), exclusive=True)
+
+    def action_cycle_radius(self) -> None:
+        presets = RADIUS_PRESETS_KM
+        try:
+            idx = presets.index(self.settings.radius_km)
+            nxt = presets[(idx + 1) % len(presets)]
+        except ValueError:
+            nxt = presets[0]  # custom value → back to first preset
+        self.settings.radius_km = nxt
+        self.action_refresh()
 
     def action_radius_preset(self, idx: int) -> None:
         radius = RADIUS_PRESETS_KM[idx]
@@ -280,6 +291,6 @@ class WeatherApp(App):
             self.panel_texts[fc.spec.key] = text
             self.query_one(f"#panel-{fc.spec.key}", Static).update(text)
         self.query_one("#keys", Static).update(
-            f"\\[q]uit \\[r]efresh \\[l]ocation \\[1/2/3/4] radius={self.settings.radius_km}km "
+            f"\\[q]uit \\[r]adius={self.settings.radius_km}km \\[R]efresh \\[l]ocation "
             f"\\[w]indow={self.settings.window_h}h \\[u/e/i] source ↗ \\[←→↑↓] scroll"
         )
