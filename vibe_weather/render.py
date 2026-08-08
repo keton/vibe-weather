@@ -126,7 +126,7 @@ def render_model_panel(fc: ModelForecast, win_start: datetime, win_end: datetime
             bar_cells.append(_cell("·", "dim"))
         else:
             lvl = min(len(_BARS) - 1, int(v / peak * (len(_BARS) - 1)))
-            bar_cells.append(_cell(_BARS[lvl], "bold blue"))
+            bar_cells.append(_cell(_BARS[lvl], "bold bright_blue"))
     bars = _row("rain", bar_cells)
 
     mm = _row(

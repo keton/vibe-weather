@@ -40,7 +40,7 @@ def _windy(model: str) -> str:
 MODELS: tuple[ModelSpec, ...] = (
     ModelSpec(
         key="um",
-        title="UM 4km · ICM",
+        title="UM · ICM",
         source="um",
         source_model="um4_60",
         resolution="4km",
