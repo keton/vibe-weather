@@ -280,22 +280,50 @@ async def fetch_um(client: httpx.AsyncClient, spec: ModelSpec, points: list[tupl
 # ------------------------------------------------------------ orchestration
 
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+
+_UA = {"User-Agent": "vibe-weather/0.1 (personal TUI tool)"}
+
+
+async def _geocode_nominatim(client: httpx.AsyncClient, query: str, count: int) -> list[tuple[float, float, str]]:
+    """OSM Nominatim: cities AND districts/suburbs/addresses (GeoNames lacks those)."""
+    r = await client.get(NOMINATIM_URL, params={"q": query, "format": "json", "limit": count})
+    r.raise_for_status()
+    out = []
+    for x in r.json():
+        parts = [p.strip() for p in x["display_name"].split(",")]
+        # compact label: "Białołęka, Warszawa, Polska" from the full address form
+        label = ", ".join(parts[:2] + [parts[-1]]) if len(parts) > 2 else ", ".join(parts)
+        out.append((float(x["lat"]), float(x["lon"]), label))
+    return out
+
+
+async def _geocode_openmeteo(client: httpx.AsyncClient, query: str, count: int) -> list[tuple[float, float, str]]:
+    r = await client.get(
+        GEOCODING_URL,
+        params={"name": query, "count": count, "language": "pl", "format": "json"},
+    )
+    r.raise_for_status()
+    out = []
+    for x in r.json().get("results", []):
+        parts = [x["name"], x.get("admin1"), x.get("country")]
+        label = ", ".join(p for p in parts if p)
+        out.append((float(x["latitude"]), float(x["longitude"]), label))
+    return out
 
 
 async def geocode(query: str, count: int = 6) -> list[tuple[float, float, str]]:
-    """Place name → [(lat, lon, display name)] via Open-Meteo geocoding (no key)."""
-    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S) as client:
-        r = await client.get(
-            GEOCODING_URL,
-            params={"name": query, "count": count, "language": "pl", "format": "json"},
-        )
-        r.raise_for_status()
-        out = []
-        for x in r.json().get("results", []):
-            parts = [x["name"], x.get("admin1"), x.get("country")]
-            label = ", ".join(p for p in parts if p)
-            out.append((float(x["latitude"]), float(x["longitude"]), label))
-        return out
+    """Place name → [(lat, lon, display name)]. Nominatim primary (covers
+    districts like Białołęka), Open-Meteo/GeoNames as fallback provider."""
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, headers=_UA) as client:
+        try:
+            results = await _geocode_nominatim(client, query, count)
+        except Exception:
+            log.warning("nominatim failed, falling back to open-meteo", exc_info=True)
+            results = []
+        if results:
+            return results
+        return await _geocode_openmeteo(client, query, count)
 
 
 async def fetch_all(points: list[tuple[float, float]]) -> list[ModelForecast]:
