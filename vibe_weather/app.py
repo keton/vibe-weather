@@ -340,7 +340,7 @@ class WeatherApp(App):
                 yield Static(id=f"panel-{spec.key}", classes="panel")
         yield Static(
             "\\[q]uit \\[r]adius \\[R]efresh \\[l]ocation \\[w]indow "
-            "\\[u/e/i] source ↗ \\[←→↑↓] scroll \\[h]elp",
+            "\\[←→↑↓] scroll \\[o]ptions \\[h]elp",
             id="keys",
         )
 
@@ -493,6 +493,6 @@ class WeatherApp(App):
             self.panel_texts[fc.spec.key] = text
             self.query_one(f"#panel-{fc.spec.key}", Static).update(text)
         self.query_one("#keys", Static).update(
-            f"\\[q]uit \\[r]adius={self.settings.radius_km}km \\[R]efresh \\[l]ocation \\[o]ptions "
-            f"\\[w]indow={self.settings.window_h}h \\[u/e/i] source ↗ \\[←→↑↓] scroll \\[h]elp"
+            f"\\[q]uit \\[r]adius={self.settings.radius_km}km \\[R]efresh \\[l]ocation "
+            f"\\[w]indow={self.settings.window_h}h \\[←→↑↓] scroll \\[o]ptions \\[h]elp"
         )
