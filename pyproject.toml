@@ -9,11 +9,11 @@ dependencies = [
 ]
 
 [project.scripts]
-vibe-weather = "vibe_weather.__main__:main"
+weather = "vibe_weather.__main__:main"
 
 [build-system]
 requires = ["hatchling"]
-build-backend = "hatchling.backend"
+build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["vibe_weather"]

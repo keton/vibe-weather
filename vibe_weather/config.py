@@ -82,7 +82,12 @@ OPENMETEO_HOURLY = (
 HTTP_TIMEOUT_S = 30.0
 
 # Persistent micro-cache for the (slow, flaky) UM available-runs endpoint.
-CACHE_FILE = ".cache/state.json"
+import os as _os
+from pathlib import Path as _Path
+
+CACHE_FILE = str(
+    _Path(_os.environ.get("XDG_CACHE_HOME", _Path.home() / ".cache")) / "vibe-weather" / "state.json"
+)
 UM_RUNS_TTL_S = 900  # revalidate at most every 15 min; runs change only 4x/day
 
 
