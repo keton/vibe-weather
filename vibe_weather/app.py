@@ -13,7 +13,7 @@ from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .aggregate import window_bounds
-from .config import MODELS, RADIUS_PRESETS_KM, WINDOW_CHOICES_H, Settings
+from .config import MODELS, RADIUS_PRESETS_KM, WINDOW_CHOICES_H, Settings, save_settings
 from .geo import sample_points
 from .model import ModelForecast
 from .render import COL_W, LABEL_W, render_header, render_model_panel, render_verdict_table
@@ -31,6 +31,7 @@ HELP_TEXT = """\
    [bold cyan]4[/]        custom radius (km)
    [bold cyan]R[/]        refresh all models now
    [bold cyan]l[/]        location search (place name, ↑↓ pick, Enter)
+   [bold cyan]o[/]        options — saved to ~/.config/vibe-weather/config.json
    [bold cyan]w[/]        verdict window: 12 → 24 → 48 h
    [bold cyan]u / e / i[/]  open source in browser: UM / ECMWF / ICON-EU
    [bold cyan]h[/]        this help (any key closes)
@@ -46,6 +47,138 @@ HELP_TEXT = """\
    WIND    max sustained (max gust) km/h · DIR: at the gust-peak hour
    UPDATED when the run's data was published (~ = estimate, UM only)
 """
+
+
+class ListPickScreen(ModalScreen[object]):
+    """Generic pick-from-a-list modal. Enter/click selects, Esc cancels."""
+
+    CSS = """
+    ListPickScreen { align: center middle; }
+    #pick-title { width: 40; padding: 0 1; text-style: bold; }
+    #pick-list { width: 40; height: auto; max-height: 12; border: solid $primary; background: $surface; }
+    """
+
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+
+    def __init__(self, title: str, options: list[tuple[str, object]], current: object = None) -> None:
+        super().__init__()
+        self.title = title
+        self.options = options
+        self.current = current
+
+    def compose(self) -> ComposeResult:
+        yield Static(self.title, id="pick-title")
+        yield OptionList(*[Option(label, id=str(i)) for i, (label, _) in enumerate(self.options)], id="pick-list")
+
+    def on_mount(self) -> None:
+        ol = self.query_one("#pick-list", OptionList)
+        ol.focus()
+        values = [v for _, v in self.options]
+        ol.highlighted = values.index(self.current) if self.current in values else 0
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option.id is not None:
+            self.dismiss(self.options[int(event.option.id)][1])
+
+
+class OptionsScreen(ModalScreen[dict | None]):
+    """Editable settings: location / radius / window + Save/Discard.
+
+    Returns the draft dict on Save, None on Discard/Esc.
+    """
+
+    CSS = """
+    OptionsScreen { align: center middle; }
+    #opts-title { width: 64; padding: 0 1; text-style: bold; }
+    #opts { width: 64; height: auto; max-height: 14; border: solid $primary; background: $surface; }
+    """
+
+    BINDINGS = [Binding("escape", "discard", show=False)]
+
+    def __init__(self, settings: Settings) -> None:
+        super().__init__()
+        self.draft = {
+            "lat": settings.lat,
+            "lon": settings.lon,
+            "name": settings.name,
+            "radius_km": settings.radius_km,
+            "window_h": settings.window_h,
+        }
+
+    def compose(self) -> ComposeResult:
+        yield Static(" options — Enter to edit, Esc discards", id="opts-title")
+        yield OptionList(id="opts")
+
+    def on_mount(self) -> None:
+        self._rebuild(0)
+        self.query_one("#opts", OptionList).focus()
+
+    def _rebuild(self, highlight: int) -> None:
+        d = self.draft
+        entries = [
+            (f"Location:  {d['name']}  ({d['lat']:.3f}N {d['lon']:.3f}E)", "location"),
+            (f"Radius:    {d['radius_km']} km", "radius"),
+            (f"Window:    {d['window_h']} h", "window"),
+            ("─" * 40, None),
+            ("Save", "save"),
+            ("Discard", "discard"),
+        ]
+        ol = self.query_one("#opts", OptionList)
+        ol.clear_options()
+        ol.add_options(
+            [Option(label, id=key, disabled=key is None) for label, key in entries]
+        )
+        ol.highlighted = highlight
+
+    def action_discard(self) -> None:
+        self.dismiss(None)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        key = event.option.id
+        if key == "location":
+            self.app.push_screen(LocationScreen(), self._set_location)
+        elif key == "radius":
+            choices = [(f"{v} km", v) for v in RADIUS_PRESETS_KM] + [("custom…", "custom")]
+            self.app.push_screen(
+                ListPickScreen("radius", choices, current=self.draft["radius_km"]), self._set_radius
+            )
+        elif key == "window":
+            choices = [(f"{v} h", v) for v in WINDOW_CHOICES_H]
+            self.app.push_screen(
+                ListPickScreen("verdict window", choices, current=self.draft["window_h"]), self._set_window
+            )
+        elif key == "save":
+            self.dismiss(self.draft)
+        elif key == "discard":
+            self.dismiss(None)
+
+    def _set_location(self, res: tuple[float, float, str] | None) -> None:
+        if res:
+            lat, lon, name = res
+            self.draft.update(lat=lat, lon=lon, name=name.split(",")[0])
+        self._rebuild(0)
+
+    def _set_radius(self, value: object) -> None:
+        if value is None:
+            self._rebuild(1)
+        elif value == "custom":
+            self.app.push_screen(RadiusScreen(), self._set_custom_radius)
+        else:
+            self.draft["radius_km"] = int(value)
+            self._rebuild(1)
+
+    def _set_custom_radius(self, value: int | None) -> None:
+        if value:
+            self.draft["radius_km"] = value
+        self._rebuild(1)
+
+    def _set_window(self, value: object) -> None:
+        if value is not None:
+            self.draft["window_h"] = int(value)
+        self._rebuild(2)
 
 
 class HelpScreen(ModalScreen[None]):
@@ -176,6 +309,7 @@ class WeatherApp(App):
         Binding("4", "radius_custom", "r=custom"),
         Binding("w", "cycle_window", "window"),
         Binding("l", "location", "location"),
+        Binding("o", "options", "options"),
         Binding("u", "open_link('um')", "UM ↗"),
         Binding("e", "open_link('ecmwf')", "ECMWF ↗"),
         Binding("i", "open_link('icon_eu')", "ICON ↗"),
@@ -263,6 +397,27 @@ class WeatherApp(App):
         self.settings.window_h = choices[(idx + 1) % len(choices)]
         self._render_all()  # data unchanged — re-render only
 
+    def action_options(self) -> None:
+        def done(draft: dict | None) -> None:
+            if draft is None:
+                return
+            s = self.settings
+            needs_fetch = (
+                (s.lat, s.lon, s.radius_km) != (draft["lat"], draft["lon"], draft["radius_km"])
+            )
+            s.lat, s.lon, s.name = draft["lat"], draft["lon"], draft["name"]
+            s.radius_km, s.window_h = draft["radius_km"], draft["window_h"]
+            try:
+                save_settings(s)
+            except Exception as exc:
+                self._set_status(f"could not save config: {exc}")
+            if needs_fetch:
+                self.action_refresh()
+            else:
+                self._render_all()
+
+        self.push_screen(OptionsScreen(self.settings), done)
+
     def action_location(self) -> None:
         def done(res: tuple[float, float, str] | None) -> None:
             if res:
@@ -338,6 +493,6 @@ class WeatherApp(App):
             self.panel_texts[fc.spec.key] = text
             self.query_one(f"#panel-{fc.spec.key}", Static).update(text)
         self.query_one("#keys", Static).update(
-            f"\\[q]uit \\[r]adius={self.settings.radius_km}km \\[R]efresh \\[l]ocation "
+            f"\\[q]uit \\[r]adius={self.settings.radius_km}km \\[R]efresh \\[l]ocation \\[o]ptions "
             f"\\[w]indow={self.settings.window_h}h \\[u/e/i] source ↗ \\[←→↑↓] scroll \\[h]elp"
         )

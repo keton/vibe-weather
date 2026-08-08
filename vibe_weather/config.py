@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import json
+import logging
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 # Most Północny (Most Marii Skłodowskiej-Curie), Warsaw — geocoded via OSM Nominatim.
 DEFAULT_LAT = 52.3076
@@ -81,13 +87,14 @@ OPENMETEO_HOURLY = (
 
 HTTP_TIMEOUT_S = 30.0
 
-# Persistent micro-cache for the (slow, flaky) UM available-runs endpoint.
-import os as _os
-from pathlib import Path as _Path
 
-CACHE_FILE = str(
-    _Path(_os.environ.get("XDG_CACHE_HOME", _Path.home() / ".cache")) / "vibe-weather" / "state.json"
-)
+def _xdg(env_var: str, fallback: Path, *parts: str) -> Path:
+    base = Path(os.environ.get(env_var, fallback))
+    return base.joinpath("vibe-weather", *parts)
+
+
+# Persistent micro-cache for the (slow, flaky) UM available-runs endpoint.
+CACHE_FILE = str(_xdg("XDG_CACHE_HOME", Path.home() / ".cache", "state.json"))
 UM_RUNS_TTL_S = 900  # revalidate at most every 15 min; runs change only 4x/day
 
 
@@ -100,4 +107,49 @@ class Settings:
     name: str = DEFAULT_NAME
     radius_km: int = DEFAULT_RADIUS_KM
     window_h: int = DEFAULT_WINDOW_H
-    extra: dict = field(default_factory=dict)
+
+
+def _config_file() -> Path:
+    return _xdg("XDG_CONFIG_HOME", Path.home() / ".config", "config.json")
+
+
+def load_settings() -> Settings:
+    """Defaults overlaid with the persisted config file (missing/invalid → defaults)."""
+    s = Settings()
+    try:
+        data = json.loads(_config_file().read_text())
+    except FileNotFoundError:
+        return s
+    except Exception:
+        log.warning("config unreadable, using defaults", exc_info=True)
+        return s
+    try:
+        s.lat = float(data["lat"])
+        s.lon = float(data["lon"])
+        s.name = str(data.get("name") or DEFAULT_NAME)
+        radius = int(data["radius_km"])
+        if 1 <= radius <= 500:
+            s.radius_km = radius
+        window = int(data["window_h"])
+        if window in WINDOW_CHOICES_H:
+            s.window_h = window
+    except (KeyError, TypeError, ValueError):
+        log.warning("config has invalid fields, using them partially", exc_info=True)
+    return s
+
+
+def save_settings(s: Settings) -> None:
+    path = _config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "lat": s.lat,
+                "lon": s.lon,
+                "name": s.name,
+                "radius_km": s.radius_km,
+                "window_h": s.window_h,
+            },
+            indent=2,
+        )
+    )

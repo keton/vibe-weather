@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from rich.console import Console
 
 from .aggregate import window_bounds
-from .config import Settings
+from .config import Settings, load_settings
 from .geo import sample_points
 from .render import render_header, render_model_panel, render_verdict_table
 from .sources import fetch_all
@@ -40,7 +40,7 @@ def main() -> None:
     parser.add_argument("--window", type=int, default=None, help="verdict window in hours")
     args = parser.parse_args()
 
-    settings = Settings()
+    settings = load_settings()  # persisted config; CLI flags override for this run
     if args.radius:
         settings.radius_km = args.radius
     if args.window:
