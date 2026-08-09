@@ -34,6 +34,9 @@ def dump(settings: Settings) -> None:
 
 
 def main() -> None:
+    import logging
+
+    logging.basicConfig(level=logging.CRITICAL)  # errors surface per-model in the UI
     parser = argparse.ArgumentParser(prog="vibe-weather")
     parser.add_argument("--dump", action="store_true", help="print text render and exit (no TUI)")
     parser.add_argument("--radius", type=int, default=None, help="radius in km")

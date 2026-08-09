@@ -42,8 +42,9 @@ _DWD_ICON_EU_LISTING = "https://opendata.dwd.de/weather/nwp/icon-eu/grib/{cycle:
 _DWD_LINE_RE = re.compile(
     r"single-level_(\d{10})_\d+_T_2M[^<]*</a>\s*(\d{2}-[A-Za-z]{3}-\d{4} \d{2}:\d{2})"
 )
-# last timestep of the IFS HRES open-data product; its Last-Modified ≈ run fully published
-_ECMWF_LAST_STEP = "https://data.ecmwf.int/forecasts/{d:%Y%m%d}/{h}z/ifs/0p25/oper/{d:%Y%m%d}000000-360h-oper-tf.bufr"
+# last timestep of the IFS HRES open-data product; its Last-Modified ≈ run fully published.
+# 00/12Z runs go to 360h, 06/18Z only to 144h.
+_ECMWF_LAST_STEP = "https://data.ecmwf.int/forecasts/{d:%Y%m%d}/{h}z/ifs/0p25/oper/{d:%Y%m%d%H}0000-{step}-oper-tf.bufr"
 
 
 async def _icon_eu_published(client: httpx.AsyncClient, run: datetime) -> datetime:
@@ -62,7 +63,8 @@ async def _icon_eu_published(client: httpx.AsyncClient, run: datetime) -> dateti
 
 async def _ecmwf_published(client: httpx.AsyncClient, run: datetime) -> datetime:
     """Exact publish time: Last-Modified of the final-step file on ECMWF open data."""
-    r = await client.head(_ECMWF_LAST_STEP.format(d=run, h=f"{run.hour:02d}"))
+    step = "360h" if run.hour in (0, 12) else "144h"
+    r = await client.head(_ECMWF_LAST_STEP.format(d=run, h=f"{run.hour:02d}", step=step))
     r.raise_for_status()
     return parsedate_to_datetime(r.headers["last-modified"])
 
@@ -71,9 +73,9 @@ async def _om_published(client: httpx.AsyncClient, model: str, run: datetime) ->
     """Best-effort exact publish time; None → caller falls back to a lag estimate."""
     try:
         if model == "icon_eu":
-            return await _icon_eu_published(client, run)
+            return await _with_retry(lambda: _icon_eu_published(client, run))
         if model == "ecmwf_ifs":
-            return await _ecmwf_published(client, run)
+            return await _with_retry(lambda: _ecmwf_published(client, run))
     except Exception as exc:
         log.warning("publish-time probe failed for %s: %s", model, exc)
     return None
@@ -96,8 +98,13 @@ async def _om_latest_run(client: httpx.AsyncClient, model: str, now: datetime) -
                 "forecast_days": 1,
             },
         )
-        if r.status_code == 200 and "hourly" in r.json():
-            return run
+        if r.status_code == 200:
+            hourly = r.json().get("hourly", {})
+            temps = hourly.get("temperature_2m", [])
+            # a run mid-ingestion returns the hourly shell with all-null values —
+            # only accept runs that actually carry data
+            if any(v is not None for v in temps):
+                return run
     raise RuntimeError(f"no available run found for {model}")
 
 
@@ -189,7 +196,7 @@ def _load_cache() -> dict:
 
 def _save_cache(cache: dict) -> None:
     try:
-        Path(CACHE_FILE).parent.mkdir(exist_ok=True)
+        Path(CACHE_FILE).parent.mkdir(parents=True, exist_ok=True)
         Path(CACHE_FILE).write_text(json.dumps(cache))
     except Exception:
         log.warning("cache write failed", exc_info=True)
